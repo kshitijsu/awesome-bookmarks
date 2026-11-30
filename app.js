@@ -428,7 +428,7 @@ const dockPager = new DockPager(dockEl, dockDots, {
     // the grid is hidden (0 wide) in list view.
     const body = getComputedStyle(document.body);
     const w = document.body.clientWidth - parseFloat(body.paddingLeft) - parseFloat(body.paddingRight);
-    const room = w > 700 ? w - 228 : w; // clear of the corner buttons
+    const room = w > 700 ? w - 272 : w; // clear of the three corner buttons
     const cols = Math.max(1, Math.min(n || 1, Math.floor(room / 58)));
     dockDots.hidden = n <= cols;
     dockPager.width = cols * clamp(room / cols, 58, 84);

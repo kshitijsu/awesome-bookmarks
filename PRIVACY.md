@@ -30,7 +30,7 @@ Awesome bookmarks replaces Chrome's new tab page with your bookmarks laid out as
 
 ## Backups
 
-"Back up" saves your settings and tasks to a file on your computer. Nothing is uploaded.
+"Back up" saves your bookmarks (titles, addresses and folder structure), settings, tasks and notes to a file on your computer. "Restore" adds the backup's bookmarks in a new folder and skips links you already have. "Import HTML…" reads a bookmark export you choose. Nothing is uploaded.
 
 ## Contact
 

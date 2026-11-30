@@ -114,10 +114,16 @@
       <h2 id="backup-heading">Backup &amp; Restore</h2>
       <div class="group">
         <div class="row">
-          <span class="row-text"><span>Settings, tasks and notes</span><small class="row-sub">Save them to a file, or restore from one</small></span>
+          <span class="row-text"><span>Bookmarks, settings, tasks and notes</span><small class="row-sub">Save them to a file, or restore from one</small></span>
           <span class="actions">
             <label class="glass thin glass-button pill">Restore…<input id="restore" type="file" accept=".json,application/json" hidden></label>
             <button id="backup" class="glass thin glass-button pill" type="button">Back Up</button>
+          </span>
+        </div>
+        <div class="row">
+          <span class="row-text"><span>HTML bookmark file</span><small class="row-sub">Bring in bookmarks exported from another browser</small></span>
+          <span class="actions">
+            <label class="glass thin glass-button pill">Import HTML…<input id="import-html-file" type="file" accept=".html,.htm,text/html" hidden></label>
           </span>
         </div>
       </div>
@@ -131,6 +137,7 @@
 
   <script src="settings.js"></script>
   <script src="drive-sync.js"></script>
+  <script src="html-import.js"></script>
   <script src="options.js"></script>
   <script src="dev-reload.js"></script>
 </body>

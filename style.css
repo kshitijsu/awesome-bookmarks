@@ -510,9 +510,10 @@ body.tasks-open .widget { max-width: max(160px, min(300px, calc(50vw - 366px)));
 }
 
 /* ---- Floating controls ---- */
-:is(#settings, #import-history) { position: fixed; right: 16px; bottom: 16px; color: var(--text-2); }
+:is(#settings, #import-history, #import-html) { position: fixed; right: 16px; bottom: 16px; color: var(--text-2); }
 #import-history { right: 60px; }
-:is(#settings, #import-history):hover { color: var(--text); }
+#import-html { right: 104px; }
+:is(#settings, #import-history, #import-html):hover { color: var(--text); }
 
 /* ---- Right-click menu: thick glass, the most lifted surface ---- */
 /* Denser than the thick material: text sits on top of busy icons, so it must stay readable */

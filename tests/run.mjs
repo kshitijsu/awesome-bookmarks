@@ -344,6 +344,10 @@ try {
   check('"/" jumps to search without typing a slash', await ev(`(() => { document.activeElement?.blur();
     document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }));
     const r = [document.activeElement === search, search.value]; search.blur(); return r; })()`), [true, '']);
+  check('New tab has a file-picker button for HTML imports', await ev(`(() => {
+    const b = document.getElementById('import-html'), f = document.getElementById('import-html-file');
+    const opened = []; f.click = () => opened.push(1); b.onclick(); return [!!f, opened.length];
+  })()`), [true, 1]);
   check('History import: saved rows get a badge; adding says where, with Undo', await ev(`(async () => {
     const wait = ms => new Promise(r => setTimeout(r, ms));
     const savedRow = historyRow({ url: 'https://saved.example/', title: 'Saved one', visitCount: 3 }, true);
@@ -546,6 +550,62 @@ try {
     document.getElementById('backup').click(); await new Promise(r => setTimeout(r, 400)); HTMLAnchorElement.prototype.click = orig;
     const d = JSON.parse(await (await fetch(href)).text()); return { app: d.app, tasks: d.tasks.length, wallpaper: d.settings.wallpaper }; })()`),
     { app: 'awesome-bookmarks', tasks: 3, wallpaper: 'meadow' });
+  check('Backup includes the bookmark tree', await ev(`(async () => {
+    const [r] = await chrome.bookmarks.getTree();
+    const f = await chrome.bookmarks.create({ parentId: r.children[0].id, title: 'Backup tree' });
+    await chrome.bookmarks.create({ parentId: f.id, title: 'Backup nested', url: 'https://backup-nested.example/' });
+    let href; const orig = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { href = this.href; };
+    document.getElementById('backup').click(); await new Promise(r => setTimeout(r, 400)); HTMLAnchorElement.prototype.click = orig;
+    const d = JSON.parse(await (await fetch(href)).text());
+    const find = (list, title) => list.flatMap(n => n.title === title ? [n] : n.children ? find(n.children, title) : []);
+    const tree = find(d.bookmarks, 'Backup tree')[0];
+    return [d.version, tree?.children?.[0]?.title, tree?.children?.[0]?.url];
+  })()`), [2, 'Backup nested', 'https://backup-nested.example/']);
+
+  const htmlExport = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<DL><p>
+  <DT><H3>Bookmarks bar</H3>
+  <DL><p>
+    <DT><A HREF="https://import-one.example/">Import one</A>
+    <DT><A HREF="https://import-one.example/#top">Duplicate one</A>
+    <DT><A HREF="javascript:alert(1)">Bad script</A>
+    <DT><A HREF="chrome://quit">Bad chrome</A>
+    <DT><H3>Work</H3>
+    <DL><p><DT><A HREF="https://import-two.example/">Import two</A></DL><p>
+  </DL><p>
+  <DT><H3>Other bookmarks</H3>
+  <DL><p><DT><A HREF="https://import-three.example/">Import three</A></DL><p>
+</DL><p>`;
+  check('HTML import maps folders, skips duplicates and unsafe links', await ev(`(async () => {
+    const dt = new DataTransfer(); dt.items.add(new File([${JSON.stringify(htmlExport)}], 'bookmarks.html'));
+    const i = document.getElementById('import-html-file'); i.files = dt.files; i.dispatchEvent(new Event('change'));
+    await new Promise(r => setTimeout(r, 1200));
+    const [r] = await chrome.bookmarks.getTree();
+    const find = (list, title) => list.flatMap(n => n.title === title ? [n] : n.children ? find(n.children, title) : []);
+    const imported = find(r.children, 'Imported bookmarks')[0];
+    return [document.getElementById('backup-status').textContent, (imported?.children || []).map(n => n.title).sort(),
+      find(imported?.children || [], 'Work')[0]?.children?.[0]?.title ?? null];
+  })()`), ['Imported 3 bookmarks into “Imported bookmarks”; skipped 3 duplicate or unsafe links.',
+    ['Import one', 'Import three', 'Work'], 'Import two']);
+
+  const bookmarkBackup = { app: 'awesome-bookmarks', settings: {}, tasks: [{ id: 'bk1', text: 'Restored task' }],
+    bookmarks: [{ title: 'Restored tree', children: [
+      { title: 'Restored one', url: 'https://restored-one.example/' },
+      { title: 'Duplicate one', url: 'https://import-one.example/#again' },
+      { title: 'Bad script', url: 'javascript:alert(1)' },
+    ] }] };
+  check('Restore adds bookmarks from a backup into a new folder', await ev(`(async () => {
+    window.confirm = () => true;
+    const dt = new DataTransfer(); dt.items.add(new File([${JSON.stringify(JSON.stringify(bookmarkBackup))}], 'b.json'));
+    const i = document.getElementById('restore'); i.files = dt.files; i.dispatchEvent(new Event('change'));
+    await new Promise(r => setTimeout(r, 1200));
+    const [r] = await chrome.bookmarks.getTree();
+    const find = (list, title) => list.flatMap(n => n.title === title ? [n] : n.children ? find(n.children, title) : []);
+    const restored = find(r.children, 'Restored backup')[0];
+    return [document.getElementById('backup-status').textContent, (restored?.children || []).map(n => n.title),
+      restored?.children?.[0]?.children?.map(n => n.title) ?? []];
+  })()`), ['Restored 1 tasks, your notes and your settings. Added 1 bookmark into “Restored backup”; skipped 1 already saved link.',
+    ['Restored tree'], ['Restored one']]);
   check('A non-backup file is refused', (await restore('not json')).status, "That file isn't an Awesome bookmarks backup.");
   check('A hostile backup is cleaned', await restore(JSON.stringify({ app: 'awesome-bookmarks', version: 1,
     settings: JSON.parse('{"__proto__":{"x":1},"cols":99,"wallpaper":"<img src=x>"}'),

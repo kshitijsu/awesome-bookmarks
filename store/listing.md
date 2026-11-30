@@ -22,7 +22,7 @@ Awesome bookmarks turns Chrome's new tab into a beautiful home screen for your b
 • A Tasks panel for your to-do list, synced across your computers.
 • Clock, your next Google Calendar meeting, and your most-visited sites (all optional).
 • Find duplicate bookmarks and links that no longer work.
-• Undo a delete straight after, and back up your settings and tasks to a file.
+• Undo a delete straight after, back up your bookmarks, settings and tasks to a file, or import bookmarks from an HTML export.
 • Keyboard shortcuts: arrows to move, ⌥T for Tasks, ⌥D for the Dock.
 • Known sites get their brand logo, others their site icon; pick an emoji or picture for any bookmark.
 • Five wallpapers, the daily photo, or use your own photo.

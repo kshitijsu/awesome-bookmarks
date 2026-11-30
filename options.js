@@ -389,9 +389,47 @@ $('check-links').onclick = async () => {
 // ---- Backup ----
 const backupStatus = text => { $('backup-status').textContent = text; };
 
+// Bookmark ids differ between browsers, so a backup keeps titles, URLs and folder structure only.
+function backupBookmarkNode(n) {
+  if (!n || typeof n !== 'object') return null;
+  const title = cleanText(n.title, 300) || 'Untitled';
+  if (typeof n.url === 'string') return { title, url: n.url.slice(0, 2048) };
+  const children = Array.isArray(n.children) ? n.children.map(backupBookmarkNode).filter(Boolean).slice(0, 1000) : [];
+  return { title, children };
+}
+async function backupBookmarks() {
+  const [root] = await chrome.bookmarks.getTree();
+  return (root.children || []).map(backupBookmarkNode).filter(Boolean).slice(0, 100);
+}
+
+// A backup is untrusted input: keep only safe links, known shapes and a bounded tree.
+function cleanBackupBookmarks(value) {
+  if (!Array.isArray(value)) return { roots: [], ...bookmarkTreeCounts([]) };
+  const seen = new Set();
+  const clean = (n, depth) => {
+    if (!n || typeof n !== 'object' || depth > 20) return null;
+    const title = cleanText(n.title, 300) || 'Untitled';
+    if (typeof n.url === 'string') {
+      const url = htmlBookmarkUrl(n.url);
+      if (!url) return null;
+      const key = htmlUrlKey(url);
+      if (seen.has(key)) return null;
+      seen.add(key);
+      return { title, url };
+    }
+    if (!Array.isArray(n.children)) return null;
+    return { title, children: n.children.slice(0, 1000).map(c => clean(c, depth + 1)).filter(Boolean) };
+  };
+  const roots = value.slice(0, 100).map(n => clean(n, 0)).filter(Boolean);
+  return { roots, ...bookmarkTreeCounts(roots) };
+}
+
 // Downloads a backup of what's here now; also run just before a restore replaces it, so a restore can be undone.
 async function downloadBackup(name = 'backup') {
-  const data = { app: 'awesome-bookmarks', version: 1, settings: await getSettings(), tasks: await getTasks(), notes: await getNotes() };
+  const [settings, tasks, notes, bookmarks] = await Promise.all([
+    getSettings(), getTasks(), getNotes(), backupBookmarks(),
+  ]);
+  const data = { app: 'awesome-bookmarks', version: 2, settings, tasks, notes, bookmarks };
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
   a.download = `awesome-bookmarks-${name}-${new Date().toISOString().slice(0, 10)}.json`;
@@ -401,7 +439,8 @@ async function downloadBackup(name = 'backup') {
 }
 $('backup').onclick = async () => {
   const data = await downloadBackup();
-  backupStatus(`Saved ${data.tasks.length} tasks, your notes and your settings.`);
+  const { links } = bookmarkTreeCounts(data.bookmarks);
+  backupStatus(`Saved ${links} bookmarks, ${data.tasks.length} tasks, your notes and your settings.`);
 };
 
 // A backup file is untrusted input: size-capped, parsed as JSON only, and every value re-checked.
@@ -411,15 +450,19 @@ $('restore').onchange = async () => {
   if (!file) return;
   let data;
   try {
-    if (file.size > 1_000_000) throw new RangeError();
+    if (file.size > 5_000_000) throw new RangeError();
     data = JSON.parse(await file.text());
     if (data?.app !== 'awesome-bookmarks' || typeof data.settings !== 'object' || !data.settings) throw new TypeError();
   } catch {
     return backupStatus("That file isn't an Awesome bookmarks backup.");
   }
   const tasks = cleanTasks(data.tasks), current = (await getTasks()).length, withNotes = typeof data.notes === 'string';
+  const backupBookmarkData = cleanBackupBookmarks(data.bookmarks);
+  const bookmarksNote = backupBookmarkData.links
+    ? `\n\nIts ${backupBookmarkData.links} bookmark${backupBookmarkData.links === 1 ? '' : 's'} go into a new folder in your bookmarks bar; links already saved are skipped.`
+    : '';
   if (!confirm(`Restore this backup?\n\nIt replaces your settings and your ${current} task${current === 1 ? '' : 's'} with its ${tasks.length}`
-    + `${withNotes ? ', and your notes with its notes' : ' (your notes stay: it has none)'}.\n\n`
+    + `${withNotes ? ', and your notes with its notes' : ' (your notes stay: it has none)'}.${bookmarksNote}\n\n`
     + 'A copy of what you have now is downloaded first, so you can restore that to undo this.')) return;
   try {
     await downloadBackup('before-restore');
@@ -432,7 +475,13 @@ $('restore').onchange = async () => {
     await removeTasks(old.filter(t => !keep.has(t.id)));
     await save(sanitize({ ...DEFAULTS, ...data.settings, frequent }));
     if (typeof data.notes === 'string') await chrome.storage.sync.set({ notes: data.notes.slice(0, MAX_NOTES) }); // older backups have none: keep yours
-    backupStatus(`Restored ${tasks.length} tasks, your notes and your settings.`);
+    let addedNote = '';
+    if (backupBookmarkData.links) {
+      const { folder, added, skipped } = await createImportedBookmarks(backupBookmarkData.roots, 'Restored backup');
+      addedNote = ` Added ${added} bookmark${added === 1 ? '' : 's'} into “${folder.title}”`
+        + `${skipped ? `; skipped ${skipped} already saved link${skipped === 1 ? '' : 's'}` : ''}.`;
+    }
+    backupStatus(`Restored ${tasks.length} tasks, your notes and your settings.${addedNote}`);
   } catch (err) {
     console.error(err);
     backupStatus("Couldn't restore that backup. Please try again.");
