@@ -161,7 +161,7 @@ try {
   // ---- Emoji icons ----
   check('Emoji picked from the site', await ev(`[['https://mail.google.com/', 'Inbox'], ['https://github.com/x', 'Code'], ['https://www.youtube.com/', ''], ['https://www.amazon.in/', 'Amazon'],
     ['https://docs.google.com/document/d/1', 'Plan'], ['chrome://settings', 'Settings'], ['https://some-unknown.example/', 'Thing']].map(([url, title]) => emojiFor({ url, title }))`),
-    ['📧', '🐙', '🎬', '🛒', '📝', '⚙️', await ev(`emojiFor({ url: 'https://some-unknown.example/', title: 'Thing' })`)]);
+    ['📧', '🐙', '🎬', '🛒', '📝', '⚙️', '🧭']);
   // ---- Brand logos (and the Icons setting) ----
   check('Brand logo found by host, domain or site name', await ev(`['https://github.com/org/repo', 'https://www.youtube.com/', 'https://mail.google.com/mail/u/0',
     'https://shop.github.co.uk/', 'https://unknown.example/', 'chrome://settings'].map(u => brandFor(u)?.slug ?? null)`),
@@ -262,14 +262,20 @@ try {
     window.dA = (await chrome.bookmarks.create({ parentId: o, title: 'Drive A', url: 'https://drive-a.example/' })).id;
     window.dB = (await chrome.bookmarks.create({ parentId: o, title: 'Drive B', url: 'https://drive-b.example/' })).id;
     await setIcon(dA, '🚀');
-    window.remote = { modifiedTime: 't1', body: JSON.stringify({ icons: { 'https://drive-b.example/': '🎸', 'https://elsewhere.example/': '🌍', 'https://drive-a.example/': '<b>' } }) };
+    window.remote = { modifiedTime: 't1', etag: 'e1', body: JSON.stringify({ icons: { 'https://drive-b.example/': '🎸', 'https://elsewhere.example/': '🌍', 'https://drive-a.example/': '<b>' } }) };
     window.realFetch = fetch; window.realToken = driveToken;
+    window.sentEtags = []; window.conflicts = 0;
     driveToken = async () => 'test-token';
     window.fetch = async (url, init = {}) => {
       const p = new URL(url).pathname, m = init.method || 'GET';
-      if (p === '/drive/v3/files' && m === 'GET') return Response.json({ files: [{ id: 'f1', modifiedTime: remote.modifiedTime }] });
+      if (p === '/drive/v3/files' && m === 'GET') return Response.json({ files: [{ id: 'f1', modifiedTime: remote.modifiedTime, etag: remote.etag }] });
       if (p === '/drive/v3/files/f1') return new Response(remote.body);
-      if (p === '/upload/drive/v3/files/f1' && m === 'PATCH') { remote = { modifiedTime: 't2', body: init.body }; return Response.json({ modifiedTime: 't2' }); }
+      if (p === '/upload/drive/v3/files/f1' && m === 'PATCH') {
+        sentEtags.push(init.headers['If-Match']);
+        if (conflicts > 0) { conflicts--; return new Response(null, { status: 412 }); }
+        remote = { modifiedTime: 't' + (sentEtags.length + 1), etag: 'e' + (sentEtags.length + 1), body: init.body };
+        return Response.json({ modifiedTime: remote.modifiedTime });
+      }
       throw new Error('unexpected ' + m + ' ' + p);
     };
     await setDrive({ on: true, dirty: true, syncedAt: '' });
@@ -278,10 +284,17 @@ try {
   check('Drive: first sync merges both ways, by URL', await ev(`(async () => ({ local: (r => [r[dA], r[dB]])(Object.fromEntries(await readIcons())), sent: (i => [i['https://elsewhere.example/'], i['https://drive-a.example/'], i['https://drive-b.example/']])(JSON.parse(remote.body).icons), state: (({ dirty, syncedAt, error }) => ({ dirty, syncedAt, error }))(await getDrive()) }))()`),
     { local: ['🚀', '🎸'], sent: ['🌍', '🚀', '🎸'], state: { dirty: false, syncedAt: 't2', error: '' } });
   check('Drive: a change on another computer replaces this one', await ev(`(async () => {
-    remote = { modifiedTime: 't3', body: JSON.stringify({ icons: { 'https://drive-a.example/': '🍕' } }) };
+    remote = { modifiedTime: 't3', etag: 'e3', body: JSON.stringify({ icons: { 'https://drive-a.example/': '🍕' } }) };
     await setDrive({ checkedAt: 0 }); await syncDrive();
     const r = Object.fromEntries(await readIcons()); return [r[dA], r[dB] ?? null, (await getDrive()).syncedAt];
   })()`), ['🍕', null, 't3']);
+  check('Drive: a conflicting write is merged and retried', await ev(`(async () => {
+    await setIcon(dA, '🚀');
+    remote = { modifiedTime: 't4', etag: 'e4', body: JSON.stringify({ icons: { 'https://elsewhere.example/': '🎉' } }) };
+    await setDrive({ checkedAt: 0, dirty: true });
+    const before = sentEtags.length; conflicts = 1; await syncDrive();
+    return [sentEtags.length - before, sentEtags.slice(before), JSON.parse(remote.body).icons['https://elsewhere.example/'], (await getDrive()).error];
+  })()`), [2, ['e4', 'e4'], '🎉', '']);
   await ev(`(async () => { fetch = realFetch; driveToken = realToken; await chrome.storage.local.remove('drive');
     await chrome.bookmarks.remove(dA); await chrome.bookmarks.remove(dB); })()`);
 

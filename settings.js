@@ -72,11 +72,16 @@ function googleError(err) {
     : `Couldn't connect: ${m.slice(0, 200)}`;
 }
 
-// Forget the token here and revoke it at Google, so access really ends; then hand back the permission.
+// Forget the token locally; revoke it at Google only when Drive isn't still using the same grant.
 async function disconnectCalendar() {
+  const driveOn = (await getDrive()).on === true;
   const token = await calendarToken(false);
-  if (token) await revokeToken(token);
-  if (!(await getDrive()).on) await chrome.permissions.remove({ permissions: ['identity'] }).catch(() => {}); // Drive sync still needs it
+  if (token) {
+    // The Chrome token is shared with Drive. Revoking it at Google would break a still-connected Drive.
+    if (driveOn) await chrome.identity.removeCachedAuthToken({ token });
+    else await revokeToken(token);
+  }
+  if (!driveOn) await chrome.permissions.remove({ permissions: ['identity'] }).catch(() => {});
 }
 async function revokeToken(token) {
   await chrome.identity.removeCachedAuthToken({ token });

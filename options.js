@@ -5,10 +5,18 @@ let settings = DEFAULTS;
 // (or one arriving from another computer) never overwrite each other.
 // patch: the fields to change, or a function from the current settings to them.
 let saving = Promise.resolve();
+const saveStatus = text => { $('save-status').textContent = text; $('save-status').hidden = !text; };
 const save = patch => (saving = saving.then(async () => {
-  const current = await getSettings();
-  await chrome.storage.sync.set(sanitize({ ...current, ...(typeof patch === 'function' ? patch(current) : patch) }));
-}).catch(console.error));
+  try {
+    const current = await getSettings();
+    await chrome.storage.sync.set(sanitize({ ...current, ...(typeof patch === 'function' ? patch(current) : patch) }));
+    saveStatus('');
+  } catch (err) {
+    console.error(err);
+    saveStatus("Couldn't save that change. Try again.");
+    await refresh().catch(console.error); // put the controls back to what is actually stored
+  }
+}));
 
 function option(value, text) {
   const o = document.createElement('option');

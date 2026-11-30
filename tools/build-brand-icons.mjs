@@ -4,7 +4,8 @@
 //   node tools/build-brand-icons.mjs <path to the extracted package folder>
 // Writes brand/<slug>.svg (our own one-path SVG, white) and brand/index.json: { key: [slug, hex, light] },
 // where a key is a host ("mail.google.com", "x.com") or a site's name label ("github"), and light marks brand
-// colours too pale for a white logo. Only icons under the pack's own CC0 licence are taken.
+// colours too pale for a white logo. Icons with an explicit non-CC0 licence are left out; upstream's licence
+// data is incomplete, so an absent licence field is not proof of CC0 (see THIRD_PARTY_NOTICES.md).
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

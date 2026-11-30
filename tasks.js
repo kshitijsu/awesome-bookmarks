@@ -136,7 +136,9 @@ const mmss = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Stri
 
 async function readFocus() {
   const { focus: f } = await chrome.storage.local.get('focus');
-  return f && Object.hasOwn(FOCUS, f.kind) && Number.isFinite(f.endsAt) && f.endsAt - Date.now() <= FOCUS[f.kind][0] * 60_000 ? { kind: f.kind, endsAt: f.endsAt } : null;
+  const left = Number.isFinite(f?.endsAt) ? f.endsAt - Date.now() : Infinity;
+  // A run from days ago is over, but it must not reappear as "Done" on the next new tab.
+  return f && Object.hasOwn(FOCUS, f.kind) && left <= FOCUS[f.kind][0] * 60_000 && -left <= 60_000 ? { kind: f.kind, endsAt: f.endsAt } : null;
 }
 function showFocus() {
   const left = focusRun ? focusRun.endsAt - Date.now() : 0;

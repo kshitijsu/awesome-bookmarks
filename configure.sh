@@ -18,6 +18,6 @@ if [ -n "$id" ]; then
   sed "s/YOUR_CLIENT_ID\.apps\.googleusercontent\.com/$id/" manifest.template.json > manifest.json
 else
   cp manifest.template.json manifest.json
-  echo "No OAUTH_CLIENT_ID set: Google Calendar and Drive sync stay off." >&2
+  echo "No OAUTH_CLIENT_ID set: Google Calendar and Drive sync stay off (pack.sh needs ALLOW_NO_GOOGLE=1)." >&2
 fi
 echo "Wrote manifest.json"

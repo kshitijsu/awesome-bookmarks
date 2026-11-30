@@ -30,14 +30,15 @@ async function driveFetch(path, init = {}, retried = false) {
     await chrome.identity.removeCachedAuthToken({ token });
     return driveFetch(path, init, true);
   }
+  if (res.status === 412) return res; // precondition failed: the caller decides whether to merge and retry
   if (!res.ok) throw new Error(`Drive request failed (${res.status})`);
   return res;
 }
 
 async function findDriveFile() {
-  const q = new URLSearchParams({ spaces: 'appDataFolder', q: `name = '${DRIVE_NAME}'`, orderBy: 'modifiedTime desc', fields: 'files(id,modifiedTime)' });
+  const q = new URLSearchParams({ spaces: 'appDataFolder', q: `name = '${DRIVE_NAME}'`, orderBy: 'modifiedTime desc', fields: 'files(id,modifiedTime,etag)' });
   const f = (await (await driveFetch(`drive/v3/files?${q}`)).json()).files?.[0];
-  return f && DRIVE_ID_RE.test(f.id) && typeof f.modifiedTime === 'string' ? f : null;
+  return f && DRIVE_ID_RE.test(f.id) && typeof f.modifiedTime === 'string' && typeof f.etag === 'string' ? f : null;
 }
 
 // The file is only trusted after this, like everything else read from storage.
@@ -74,19 +75,33 @@ async function applyDrive(remote, urls, keepLocal) {
 }
 
 async function pushDrive(file, remote, urls) {
-  // Icons of bookmarks this computer doesn't have (yet) are kept; this computer decides the rest.
-  const out = new Map(remote?.icons);
-  for (const url of urls.values()) out.delete(url);
-  for (const [id, v] of await readIcons()) if (urls.has(id)) out.set(urls.get(id), v);
-  const body = JSON.stringify({ icons: Object.fromEntries([...out].slice(-MAX_ICONS)), wallpaper: await getWallpaperImage() });
-  if (body.length > MAX_DRIVE_FILE) throw new RangeError('too big');
+  const makeBody = async r => {
+    // Icons of bookmarks this computer doesn't have (yet) are kept; this computer decides the rest.
+    const out = new Map(r?.icons);
+    for (const url of urls.values()) out.delete(url);
+    for (const [id, v] of await readIcons()) if (urls.has(id)) out.set(urls.get(id), v);
+    const body = JSON.stringify({ icons: Object.fromEntries([...out].slice(-MAX_ICONS)), wallpaper: await getWallpaperImage() });
+    if (body.length > MAX_DRIVE_FILE) throw new RangeError('too big');
+    return body;
+  };
   const json = { 'Content-Type': 'application/json' };
-  const id = file?.id || (await (await driveFetch('drive/v3/files?fields=id', {
-    method: 'POST', headers: json, body: JSON.stringify({ name: DRIVE_NAME, parents: ['appDataFolder'] }),
-  })).json()).id;
-  if (!DRIVE_ID_RE.test(id)) throw new Error('Unexpected Drive reply');
-  const saved = await (await driveFetch(`upload/drive/v3/files/${id}?uploadType=media&fields=modifiedTime`, { method: 'PATCH', headers: json, body })).json();
-  return String(saved.modifiedTime);
+  let target = file, body = await makeBody(remote);
+  for (let attempt = 0; ; attempt++) {
+    const id = target?.id || (await (await driveFetch('drive/v3/files?fields=id', {
+      method: 'POST', headers: json, body: JSON.stringify({ name: DRIVE_NAME, parents: ['appDataFolder'] }),
+    })).json()).id;
+    if (!DRIVE_ID_RE.test(id)) throw new Error('Unexpected Drive reply');
+    const headers = { ...json, ...(target?.etag ? { 'If-Match': target.etag } : {}) };
+    const res = await driveFetch(`upload/drive/v3/files/${id}?uploadType=media&fields=modifiedTime`, { method: 'PATCH', headers, body });
+    if (res.status === 412 && attempt === 0) {
+      // Another computer won the race: merge its file once, then retry against its etag.
+      target = await findDriveFile();
+      body = await makeBody(target && await readDriveFile(target.id));
+      continue;
+    }
+    if (!res.ok) throw new Error(`Drive request failed (${res.status})`);
+    return String((await res.json()).modifiedTime);
+  }
 }
 
 // push: this computer changed something. Otherwise just look for changes from other computers.

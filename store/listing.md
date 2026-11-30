@@ -24,10 +24,10 @@ Awesome bookmarks turns Chrome's new tab into a beautiful home screen for your b
 • Find duplicate bookmarks and links that no longer work.
 • Undo a delete straight after, and back up your settings and tasks to a file.
 • Keyboard shortcuts: arrows to move, ⌥T for Tasks, ⌥D for the Dock.
-• Every bookmark gets a fitting emoji icon, or pick your own emoji or picture.
-• Five wallpapers, or use your own photo.
+• Known sites get their brand logo, others their site icon; pick an emoji or picture for any bookmark.
+• Five wallpapers, the daily photo, or use your own photo.
 
-Private by design: no accounts, no analytics, no servers. Your bookmarks never leave Chrome.
+Private by design: no account with us, no analytics, no servers of our own. Bookmarks stay in Chrome unless you turn on Drive sync or run Check broken links.
 
 ## Screenshots (1280 × 800)
 1. `screenshot-1-home.png`: your bookmarks as an app grid, with folders and the Dock

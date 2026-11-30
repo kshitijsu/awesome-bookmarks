@@ -254,8 +254,7 @@ function tile(node) {
   if (node.url) {
     const del = document.createElement('span');
     del.className = 'delete';
-    del.setAttribute('role', 'button');
-    del.setAttribute('aria-label', `Delete ${label.textContent}`);
+    del.setAttribute('aria-hidden', 'true'); // mouse-only; Delete on the focused tile does the same thing
     del.textContent = '×';
     el.href = node.url;
     el.setAttribute('aria-keyshortcuts', 'Delete');
@@ -365,7 +364,8 @@ class Pager {
     }
     // The icons on the arriving page settle in gently.
     if (this.page !== prev) {
-      animate(this.track.children[this.page], [{ scale: .94, opacity: .4 }, { scale: 1, opacity: 1 }], { duration: 380, easing: 'cubic-bezier(.2, .8, .2, 1)' });
+      const arriving = this.track.children[this.page];
+      if (arriving) animate(arriving, [{ scale: .94, opacity: .4 }, { scale: 1, opacity: 1 }], { duration: 380, easing: 'cubic-bezier(.2, .8, .2, 1)' });
     }
   }
 
@@ -411,6 +411,7 @@ const activePager = () => drawer.open ? folder : dockEl.contains(document.active
 // ---- Dock ----
 // A one-row Pager, so dragging into, out of and around it uses the same code as the grid.
 const dockEl = document.getElementById('dock');
+const dockDots = document.getElementById('dock-dots');
 class DockPager extends Pager {
   tileFor(node) {
     const t = super.tileFor(node);
@@ -418,19 +419,21 @@ class DockPager extends Pager {
     return t;
   }
 }
-const dockPager = new DockPager(dockEl, document.getElementById('dock-dots'), {
+const dockPager = new DockPager(dockEl, dockDots, {
   cell: 84, maxRows: 1,
-  // One column per icon; the Dock is exactly as wide as its icons, shrinking them when there are many.
+  // Shrink icons to fit, then paginate: a shelf wider than the window would push the extra icons off-screen.
   grid: () => {
-    const n = Math.max(dockPager.items.length, 1);
+    const n = dockPager.items.length;
     // The page's width, less the Tasks panel when it's open. Measured on the page, not the icon grid:
     // the grid is hidden (0 wide) in list view.
     const body = getComputedStyle(document.body);
     const w = document.body.clientWidth - parseFloat(body.paddingLeft) - parseFloat(body.paddingRight);
     const room = w > 700 ? w - 228 : w; // clear of the corner buttons
-    dockPager.width = n * clamp(room / n, 58, 84);
+    const cols = Math.max(1, Math.min(n || 1, Math.floor(room / 58)));
+    dockDots.hidden = n <= cols;
+    dockPager.width = cols * clamp(room / cols, 58, 84);
     dockEl.style.width = `${dockPager.width}px`;
-    return [n, 1];
+    return [cols, 1];
   },
 });
 

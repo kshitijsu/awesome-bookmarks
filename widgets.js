@@ -25,7 +25,7 @@ function tick() {
 
 // Clicking the time switches between 12- and 24-hour (meeting times follow), synced like other settings.
 document.getElementById('clock-toggle').onclick = () => {
-  const now12 = new Intl.DateTimeFormat([], { hour: 'numeric', hour12 }).resolvedOptions().hour12;
+  const now12 = hour12 ?? new Intl.DateTimeFormat([], { hour: 'numeric' }).resolvedOptions().hour12;
   chrome.storage.sync.set({ hour12: !now12 }).catch(console.error);
 };
 
@@ -67,8 +67,11 @@ async function todaysEvents(token) {
 const isMeeting = e => e.status !== 'cancelled' && e.start?.dateTime
   && !e.attendees?.some(a => a.self && a.responseStatus === 'declined');
 
+let meetingRun = 0;
 async function refreshMeeting() {
+  const run = ++meetingRun, fresh = () => run === meetingRun;
   const s = await getSettings();
+  if (!fresh()) return;
   if (!s.calendar || !googleConfigured()) {
     calendarState = 'off';
     meeting = null;
@@ -76,6 +79,7 @@ async function refreshMeeting() {
   }
   try {
     let token = await calendarToken(false);
+    if (!fresh()) return;
     if (!token) { calendarState = 'connect'; meeting = null; return showMeeting(); }
     let events;
     try {
@@ -83,10 +87,13 @@ async function refreshMeeting() {
     } catch (err) {
       if (err.status !== 401) throw err;
       await chrome.identity.removeCachedAuthToken({ token }); // expired: Chrome fetches a fresh one
+      if (!fresh()) return;
       token = await calendarToken(false);
+      if (!fresh()) return;
       events = token ? await todaysEvents(token) : null;
       if (!events) { calendarState = 'connect'; meeting = null; return showMeeting(); }
     }
+    if (!fresh()) return;
     const e = events.find(isMeeting);
     meeting = e && {
       title: (e.summary || '').trim() || '(No title)',
@@ -97,6 +104,7 @@ async function refreshMeeting() {
     };
     calendarState = 'ok';
   } catch (err) {
+    if (!fresh()) return;
     console.error(err);
     calendarState = 'error';
     calendarWhy = err.message;
