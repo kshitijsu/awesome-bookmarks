@@ -283,6 +283,7 @@ function resultRow(b, note) {
   del.className = 'glass-button pill danger';
   del.textContent = 'Delete';
   del.onclick = async () => {
+    if (!confirm(`Delete “${b.title || b.url}”?`)) return;
     await chrome.bookmarks.remove(b.id).catch(console.error);
     row.remove();
     results.hidden = !results.querySelector('.row[data-id]');
@@ -394,12 +395,19 @@ function backupBookmarkNode(n) {
   if (!n || typeof n !== 'object') return null;
   const title = cleanText(n.title, 300) || 'Untitled';
   if (typeof n.url === 'string') return { title, url: n.url.slice(0, 2048) };
-  const children = Array.isArray(n.children) ? n.children.map(backupBookmarkNode).filter(Boolean).slice(0, 1000) : [];
+  const children = Array.isArray(n.children) ? n.children.map(backupBookmarkNode).filter(Boolean) : [];
   return { title, children };
 }
 async function backupBookmarks() {
   const [root] = await chrome.bookmarks.getTree();
-  return (root.children || []).map(backupBookmarkNode).filter(Boolean).slice(0, 100);
+  return (root.children || []).map(backupBookmarkNode).filter(Boolean);
+}
+
+// Icons are keyed by link and title in the file: a restore makes new bookmark ids.
+async function backupIcons() {
+  const map = await readIcons(), icons = {};
+  for (const b of await allBookmarks()) if (map.has(b.id)) icons[iconLinkKey(b)] = map.get(b.id);
+  return icons;
 }
 
 // A backup is untrusted input: keep only safe links, known shapes and a bounded tree.
@@ -418,7 +426,7 @@ function cleanBackupBookmarks(value) {
       return { title, url };
     }
     if (!Array.isArray(n.children)) return null;
-    return { title, children: n.children.slice(0, 1000).map(c => clean(c, depth + 1)).filter(Boolean) };
+    return { title, children: n.children.slice(0, 10_000).map(c => clean(c, depth + 1)).filter(Boolean) };
   };
   const roots = value.slice(0, 100).map(n => clean(n, 0)).filter(Boolean);
   return { roots, ...bookmarkTreeCounts(roots) };
@@ -426,10 +434,10 @@ function cleanBackupBookmarks(value) {
 
 // Downloads a backup of what's here now; also run just before a restore replaces it, so a restore can be undone.
 async function downloadBackup(name = 'backup') {
-  const [settings, tasks, notes, bookmarks] = await Promise.all([
-    getSettings(), getTasks(), getNotes(), backupBookmarks(),
+  const [settings, tasks, notes, bookmarks, icons] = await Promise.all([
+    getSettings(), getTasks(), getNotes(), backupBookmarks(), backupIcons(),
   ]);
-  const data = { app: 'awesome-bookmarks', version: 2, settings, tasks, notes, bookmarks };
+  const data = { app: 'awesome-bookmarks', version: 2, settings, tasks, notes, icons, bookmarks };
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
   a.download = `awesome-bookmarks-${name}-${new Date().toISOString().slice(0, 10)}.json`;
@@ -439,9 +447,24 @@ async function downloadBackup(name = 'backup') {
 }
 $('backup').onclick = async () => {
   const data = await downloadBackup();
-  const { links } = bookmarkTreeCounts(data.bookmarks);
-  backupStatus(`Saved ${links} bookmarks, ${data.tasks.length} tasks, your notes and your settings.`);
+  const { links } = bookmarkTreeCounts(data.bookmarks), n = Object.keys(data.icons).length;
+  backupStatus(`Saved ${links} bookmarks, ${data.tasks.length} tasks, your notes, your settings${n ? ` and ${n} icon${n === 1 ? '' : 's'}` : ''}.`);
 };
+
+// The restored copies have new ids, so the backup's icons are matched to them by link and title.
+async function restoreIcons(folder, icons) {
+  if (!icons || typeof icons !== 'object') return 0;
+  const byKey = new Map(Object.entries(icons).filter(([key, v]) => key.length <= MAX_LINK_KEY && validIcon(v)).slice(0, MAX_ICONS));
+  let n = 0;
+  const walk = async node => {
+    const icon = node.url && byKey.get(iconLinkKey(node));
+    if (icon) { await setStoredIcon(node.id, icon).catch(console.error); n++; }
+    for (const child of node.children || []) await walk(child);
+  };
+  await walk((await chrome.bookmarks.getSubTree(folder.id))[0]);
+  if (n) syncDrive(true);
+  return n;
+}
 
 // A backup file is untrusted input: size-capped, parsed as JSON only, and every value re-checked.
 $('restore').onchange = async () => {
@@ -458,8 +481,9 @@ $('restore').onchange = async () => {
   }
   const tasks = cleanTasks(data.tasks), current = (await getTasks()).length, withNotes = typeof data.notes === 'string';
   const backupBookmarkData = cleanBackupBookmarks(data.bookmarks);
+  const withIcons = data.icons && typeof data.icons === 'object' && Object.keys(data.icons).length > 0;
   const bookmarksNote = backupBookmarkData.links
-    ? `\n\nIts ${backupBookmarkData.links} bookmark${backupBookmarkData.links === 1 ? '' : 's'} go into a new folder in your bookmarks bar; links already saved are skipped.`
+    ? `\n\nIts ${backupBookmarkData.links} bookmark${backupBookmarkData.links === 1 ? '' : 's'}${withIcons ? ' and their icons' : ''} go into a new folder in your bookmarks bar; links already saved are skipped.`
     : '';
   if (!confirm(`Restore this backup?\n\nIt replaces your settings and your ${current} task${current === 1 ? '' : 's'} with its ${tasks.length}`
     + `${withNotes ? ', and your notes with its notes' : ' (your notes stay: it has none)'}.${bookmarksNote}\n\n`
@@ -475,13 +499,14 @@ $('restore').onchange = async () => {
     await removeTasks(old.filter(t => !keep.has(t.id)));
     await save(sanitize({ ...DEFAULTS, ...data.settings, frequent }));
     if (typeof data.notes === 'string') await chrome.storage.sync.set({ notes: data.notes.slice(0, MAX_NOTES) }); // older backups have none: keep yours
-    let addedNote = '';
+    let addedNote = '', icons = 0;
     if (backupBookmarkData.links) {
       const { folder, added, skipped } = await createImportedBookmarks(backupBookmarkData.roots, 'Restored backup');
+      icons = await restoreIcons(folder, data.icons);
       addedNote = ` Added ${added} bookmark${added === 1 ? '' : 's'} into “${folder.title}”`
         + `${skipped ? `; skipped ${skipped} already saved link${skipped === 1 ? '' : 's'}` : ''}.`;
     }
-    backupStatus(`Restored ${tasks.length} tasks, your notes and your settings.${addedNote}`);
+    backupStatus(`Restored ${tasks.length} tasks, your notes${icons ? `, your settings and ${icons} icon${icons === 1 ? '' : 's'}` : ' and your settings'}.${addedNote}`);
   } catch (err) {
     console.error(err);
     backupStatus("Couldn't restore that backup. Please try again.");

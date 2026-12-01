@@ -148,10 +148,16 @@ try {
   check('The bookmark shows the picture, fitted into a 128px square', await ev(tileIcon), { size: [128, 128], webp: true });
   await ev(`(async () => { const n = (await chrome.bookmarks.search({ query: 'Site 0' }))[0]; await removeNode(nodes.get(n.id)); await new Promise(r => setTimeout(r, 400)); await undo(); await new Promise(r => setTimeout(r, 600)); })()`);
   check('Undo after delete brings the picture back', await ev(tileIcon), { size: [128, 128], webp: true });
-  check('Pictures of deleted bookmarks are cleaned up', await ev(`(async () => Object.keys((await chrome.storage.local.get('icons')).icons).length)()`), 1);
-  await ev(`(async () => { const all = (await chrome.storage.local.get('icons')).icons;
-    await chrome.storage.local.set({ icons: { ...all, '__proto__': 'x', '1': 'javascript:alert(1)', '2': 'data:image/svg+xml;base64,PHN2Zz4=' } }); await new Promise(r => setTimeout(r, 400)); })()`);
-  check('Anything but a WebP the page made is ignored', await ev(`[...icons.keys()].length`), 1);
+  check('Pictures of deleted bookmarks are cleaned up', await ev(`(async () => Object.keys(await chrome.storage.local.get(null)).filter(isIconKey).length)()`), 1);
+  await ev(`(async () => { const n = (await chrome.bookmarks.search({ query: 'Site 3' }))[0];
+    window.legacyIconId = n.id;
+    await chrome.storage.local.set({ icons: { [n.id]: '🦊', '__proto__': 'x', '1': 'javascript:alert(1)', '2': 'data:image/svg+xml;base64,PHN2Zz4=' } });
+    await new Promise(r => setTimeout(r, 400)); })()`);
+  check('An older shared icon map migrates; anything but a WebP the page made is ignored', await ev(`(async () => {
+    const all = await chrome.storage.local.get(null);
+    return { legacy: all.icons ?? null, migrated: all[iconKey(legacyIconId)] ?? null, invalid: [all[iconKey('1')] ?? null, all[iconKey('2')] ?? null], count: [...await readIcons()].length };
+  })()`), { legacy: null, migrated: '🦊', invalid: [null, null], count: 2 });
+  await ev(`setIcon(legacyIconId, null)`);
   await ev(`(async () => { const n = (await chrome.bookmarks.search({ query: 'Site 0' }))[0]; editBookmark(nodes.get(n.id)); })()`);
   await click('#editor-icon-reset');
   await click('#editor-form button[type=submit]');
@@ -262,7 +268,7 @@ try {
     window.dA = (await chrome.bookmarks.create({ parentId: o, title: 'Drive A', url: 'https://drive-a.example/' })).id;
     window.dB = (await chrome.bookmarks.create({ parentId: o, title: 'Drive B', url: 'https://drive-b.example/' })).id;
     await setIcon(dA, '🚀');
-    window.remote = { modifiedTime: 't1', etag: 'e1', body: JSON.stringify({ icons: { 'https://drive-b.example/': '🎸', 'https://elsewhere.example/': '🌍', 'https://drive-a.example/': '<b>' } }) };
+    window.remote = { modifiedTime: 't1', etag: 'e1', body: JSON.stringify({ icons: { 'https://drive-b.example/\\tDrive B': '🎸', 'https://elsewhere.example/': '🌍', 'https://drive-a.example/\\tDrive A': '<b>' } }) };
     window.realFetch = fetch; window.realToken = driveToken;
     window.sentEtags = []; window.conflicts = 0;
     driveToken = async () => 'test-token';
@@ -281,10 +287,10 @@ try {
     await setDrive({ on: true, dirty: true, syncedAt: '' });
     await syncDrive();
   })()`);
-  check('Drive: first sync merges both ways, by URL', await ev(`(async () => ({ local: (r => [r[dA], r[dB]])(Object.fromEntries(await readIcons())), sent: (i => [i['https://elsewhere.example/'], i['https://drive-a.example/'], i['https://drive-b.example/']])(JSON.parse(remote.body).icons), state: (({ dirty, syncedAt, error }) => ({ dirty, syncedAt, error }))(await getDrive()) }))()`),
+  check('Drive: first sync merges both ways, by link and title', await ev(`(async () => ({ local: (r => [r[dA], r[dB]])(Object.fromEntries(await readIcons())), sent: (i => [i['https://elsewhere.example/'], i['https://drive-a.example/\\tDrive A'], i['https://drive-b.example/\\tDrive B']])(JSON.parse(remote.body).icons), state: (({ dirty, syncedAt, error }) => ({ dirty, syncedAt, error }))(await getDrive()) }))()`),
     { local: ['🚀', '🎸'], sent: ['🌍', '🚀', '🎸'], state: { dirty: false, syncedAt: 't2', error: '' } });
   check('Drive: a change on another computer replaces this one', await ev(`(async () => {
-    remote = { modifiedTime: 't3', etag: 'e3', body: JSON.stringify({ icons: { 'https://drive-a.example/': '🍕' } }) };
+    remote = { modifiedTime: 't3', etag: 'e3', body: JSON.stringify({ icons: { 'https://drive-a.example/\\tDrive A': '🍕' } }) };
     await setDrive({ checkedAt: 0 }); await syncDrive();
     const r = Object.fromEntries(await readIcons()); return [r[dA], r[dB] ?? null, (await getDrive()).syncedAt];
   })()`), ['🍕', null, 't3']);
@@ -477,6 +483,104 @@ try {
   check('A dark photo is left alone', await wallpaper('#202830'), false);
   await ev(`(async () => { await chrome.storage.local.remove('wallpaperImage'); await chrome.storage.sync.set({ wallpaper: 'meadow' }); })()`);
 
+  // ---- P0 regressions ----
+  check('Two icon saves at once both stick', await ev(`(async () => {
+    const b = (await chrome.bookmarks.getTree())[0].children[0].id;
+    const a = await chrome.bookmarks.create({ parentId: b, title: 'Icon one', url: 'https://icon-one.example/' });
+    const c = await chrome.bookmarks.create({ parentId: b, title: 'Icon two', url: 'https://icon-two.example/' });
+    await Promise.all([setIcon(a.id, '🍎'), setIcon(c.id, '🍌')]);
+    await new Promise(r => setTimeout(r, 300));
+    const stored = Object.fromEntries(await readIcons());
+    const result = [stored[a.id], stored[c.id]];
+    await chrome.bookmarks.remove(a.id); await chrome.bookmarks.remove(c.id);
+    await new Promise(r => setTimeout(r, 300));
+    return result;
+  })()`), ['🍎', '🍌']);
+  check('Moving the last bookmark out of a folder keeps the folder', await ev(`(async () => {
+    const o = (await chrome.bookmarks.getTree())[0].children[1].id;
+    const f = await chrome.bookmarks.create({ parentId: o, title: 'Keep this folder' });
+    const n = await chrome.bookmarks.create({ parentId: f.id, title: 'Only one', url: 'https://only-one.example/' });
+    await load(); await new Promise(r => setTimeout(r, 300));
+    await toDock(nodes.get(n.id));
+    await new Promise(r => setTimeout(r, 400));
+    const alive = (await chrome.bookmarks.get(f.id).catch(() => null))?.[0]?.title ?? null;
+    await chrome.bookmarks.remove(n.id); await chrome.bookmarks.remove(f.id).catch(() => {});
+    await new Promise(r => setTimeout(r, 300));
+    return alive;
+  })()`), 'Keep this folder');
+  check('A task deleted elsewhere is not resurrected by a stale edit', await ev(`(async () => {
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    showTasks(true); await wait(200);
+    await saveTasks([{ id: 'gone1', text: 'Gone soon', done: false, at: Date.now() }]);
+    await reloadTasks(); await wait(200);
+    const row = [...document.querySelectorAll('#tasks-list .task')].find(li => li.querySelector('.task-text').value === 'Gone soon');
+    const text = row.querySelector('.task-text');
+    text.focus();
+    await chrome.storage.sync.remove(TASK_KEY + 'gone1'); // as another tab would
+    text.value = 'Edited here';
+    text.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(400);
+    const stored = (await chrome.storage.sync.get(TASK_KEY + 'gone1'))[TASK_KEY + 'gone1'] ?? null;
+    text.blur(); showTasks(false);
+    const result = [stored, tasks.some(t => t.id === 'gone1'), document.querySelectorAll('#tasks-list .task').length === tasks.length];
+    await chrome.storage.sync.remove(TASK_KEY + 'gone1'); await reloadTasks();
+    return result;
+  })()`), [null, false, true]);
+  check('A duplicate Dock folder is folded into the first', await ev(`(async () => {
+    const o = (await chrome.bookmarks.getTree())[0].children[1].id;
+    const real = await dockFolder();
+    const dup = await chrome.bookmarks.create({ parentId: o, title: 'Dock' });
+    const kept = await chrome.bookmarks.create({ parentId: dup.id, title: 'Kept in duplicate', url: 'https://kept-dup.example/' });
+    dock = null;
+    const got = await dockFolder();
+    await new Promise(r => setTimeout(r, 300));
+    const docks = (await chrome.bookmarks.getChildren(o)).filter(f => !f.url && f.title === 'Dock');
+    const moved = (await chrome.bookmarks.get(kept.id))[0].parentId === got.id;
+    const result = [docks.length, got.id === real.id, moved];
+    await chrome.bookmarks.remove(kept.id);
+    await new Promise(r => setTimeout(r, 300));
+    return result;
+  })()`), [1, true, true]);
+  expectErrors = true; // the forced icon failure logs on purpose
+  check('A bookmark whose icon fails to save is not left behind', await ev(`(async () => {
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    const real = setIcon;
+    setIcon = async () => { throw new Error('storage full'); };
+    addBookmark(bar); await wait(200);
+    editorUrl.value = 'https://icon-fail.example/'; editorName.value = 'Icon fail';
+    editorIconChoice = '🍎';
+    document.getElementById('editor-form').requestSubmit();
+    await wait(500);
+    const left = (await chrome.bookmarks.search({ url: 'https://icon-fail.example/' })).length;
+    const shown = !editorError.hidden;
+    setIcon = real; editor.close(); editorIconChoice = undefined;
+    return [left, shown];
+  })()`), [0, true]);
+  expectErrors = false;
+  check('A finished session animates the Focus widget', await ev(`(async () => {
+    focusRun = { kind: 'break', endsAt: Date.now() };
+    finishFocus();
+    const names = focusEl.getAnimations({ subtree: true }).map(a => a.animationName);
+    const during = ['focus-done', 'focus-done-time', 'focus-done-ring'].every(n => names.includes(n));
+    const coloured = focusEl.classList.contains('finished-break');
+    await new Promise(r => setTimeout(r, 1300));
+    return [during, coloured, focusEl.classList.contains('finished'), document.getElementById('focus-label').textContent];
+  })()`), [true, true, false, 'Break over']);
+
+  // ---- Scale: off-screen pages are not built ----
+  check('Only the pages around the current one hold tiles', await ev(`(async () => {
+    const [r] = await chrome.bookmarks.getTree();
+    await Promise.all([...Array(120)].map((_, i) => chrome.bookmarks.create({ parentId: r.children[0].id, title: 'Bulk ' + i, url: 'https://bulk-' + i + '.example/' })));
+    await new Promise(r => setTimeout(r, 500));
+    return [main.items.length > main.size * 2, document.querySelectorAll('#pager .app').length < main.items.length, main.tiles.has(main.items.at(-1).id)];
+  })()`), [true, true, false]);
+  check('Turning to a page builds its tiles', await ev(`(async () => {
+    main.go(Math.ceil(main.items.length / main.size) - 1); await new Promise(r => setTimeout(r, 300));
+    const last = main.items.at(-1), shown = !!document.querySelector('#pager .app[data-id="' + last.id + '"]'), page = main.page;
+    main.go(0);
+    return [page > 0, shown];
+  })()`), [true, true]);
+
   // ---- Settings: clean up ----
   await ev(`(async () => { const [r] = await chrome.bookmarks.getTree(); const o = r.children[1].id;
     await chrome.bookmarks.create({ parentId: o, title: 'Site 1 again', url: 'https://s1.example' });
@@ -550,17 +654,52 @@ try {
     document.getElementById('backup').click(); await new Promise(r => setTimeout(r, 400)); HTMLAnchorElement.prototype.click = orig;
     const d = JSON.parse(await (await fetch(href)).text()); return { app: d.app, tasks: d.tasks.length, wallpaper: d.settings.wallpaper }; })()`),
     { app: 'awesome-bookmarks', tasks: 3, wallpaper: 'meadow' });
-  check('Backup includes the bookmark tree', await ev(`(async () => {
+  check('Backup includes the bookmark tree and its icons', await ev(`(async () => {
     const [r] = await chrome.bookmarks.getTree();
     const f = await chrome.bookmarks.create({ parentId: r.children[0].id, title: 'Backup tree' });
-    await chrome.bookmarks.create({ parentId: f.id, title: 'Backup nested', url: 'https://backup-nested.example/' });
+    const leaf = await chrome.bookmarks.create({ parentId: f.id, title: 'Backup nested', url: 'https://backup-nested.example/' });
+    await setStoredIcon(leaf.id, '🚀');
     let href; const orig = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { href = this.href; };
     document.getElementById('backup').click(); await new Promise(r => setTimeout(r, 400)); HTMLAnchorElement.prototype.click = orig;
     const d = JSON.parse(await (await fetch(href)).text());
     const find = (list, title) => list.flatMap(n => n.title === title ? [n] : n.children ? find(n.children, title) : []);
     const tree = find(d.bookmarks, 'Backup tree')[0];
-    return [d.version, tree?.children?.[0]?.title, tree?.children?.[0]?.url];
-  })()`), [2, 'Backup nested', 'https://backup-nested.example/']);
+    return [d.version, tree?.children?.[0]?.title, tree?.children?.[0]?.url, d.icons?.['https://backup-nested.example/\tBackup nested']];
+  })()`), [2, 'Backup nested', 'https://backup-nested.example/', '🚀']);
+  check('Icons of two bookmarks on one page stay apart', await ev(`(async () => {
+    const [r] = await chrome.bookmarks.getTree();
+    const a = await chrome.bookmarks.create({ parentId: r.children[0].id, title: 'Twice one', url: 'https://twice.example/' });
+    const b = await chrome.bookmarks.create({ parentId: r.children[1].id, title: 'Twice two', url: 'https://twice.example/' });
+    await setStoredIcon(a.id, '🚀'); await setStoredIcon(b.id, '🌊');
+    let href; const orig = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { href = this.href; };
+    document.getElementById('backup').click(); await new Promise(r => setTimeout(r, 400)); HTMLAnchorElement.prototype.click = orig;
+    const d = JSON.parse(await (await fetch(href)).text());
+    return [d.icons?.['https://twice.example/\tTwice one'], d.icons?.['https://twice.example/\tTwice two']];
+  })()`), ['🚀', '🌊']);
+  check('The icon ceiling is a message, not a silent drop', await ev(`(async () => {
+    const [r] = await chrome.bookmarks.getTree();
+    const n = await chrome.bookmarks.create({ parentId: r.children[0].id, title: 'Ceiling', url: 'https://ceiling.example/' });
+    const filler = Object.fromEntries([...Array(MAX_ICONS)].map((_, i) => ['icon:' + (100000 + i), '🚀']));
+    await chrome.storage.local.set(filler);
+    const refused = await setStoredIcon(n.id, '🌊').then(() => null, e => e.message);
+    const replaced = await setStoredIcon(100000, '🌊').then(() => true, () => false);
+    await chrome.storage.local.remove(Object.keys(filler));
+    return [refused, replaced];
+  })()`), ['too many icons', true]);
+
+  check('HTML parser reads both exporter layouts and drops unsafe links', await ev(`(() => {
+    const html = \`<DL><p>
+      <DT><A HREF="https://a.example/">A</A>
+      <DT><H3>Inner</H3><DL><p><DT><A HREF="https://b.example/">B</A></DL><p>
+      <DT><H3>Outer</H3>
+      <DL><p><DT><A HREF="https://c.example/">C</A><DT><A HREF="file:///tmp/x.txt">File</A><DT><A HREF="ftp://f.example/">Ftp</A></DL><p>
+      <DT><A HREF="javascript:alert(1)">Script</A>
+      <DT><A HREF="chrome://crash">Crash</A>
+      <DT><A HREF="https://a.example/#part">Same page</A>
+    </DL><p>\`;
+    const p = parseBookmarkHtml(html);
+    return [p.links, p.folders, p.skipped, p.roots.map(n => n.title), p.roots[2]?.children?.length, parseBookmarkHtml('<p>hello</p>').roots.length];
+  })()`), [5, 2, 3, ['A', 'Inner', 'Outer'], 3, 0]);
 
   const htmlExport = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
 <DL><p>
@@ -589,6 +728,7 @@ try {
     ['Import one', 'Import three', 'Work'], 'Import two']);
 
   const bookmarkBackup = { app: 'awesome-bookmarks', settings: {}, tasks: [{ id: 'bk1', text: 'Restored task' }],
+    icons: { 'https://restored-one.example/\tRestored one': '🚀' },
     bookmarks: [{ title: 'Restored tree', children: [
       { title: 'Restored one', url: 'https://restored-one.example/' },
       { title: 'Duplicate one', url: 'https://import-one.example/#again' },
@@ -602,10 +742,11 @@ try {
     const [r] = await chrome.bookmarks.getTree();
     const find = (list, title) => list.flatMap(n => n.title === title ? [n] : n.children ? find(n.children, title) : []);
     const restored = find(r.children, 'Restored backup')[0];
+    const one = restored?.children?.[0]?.children?.[0];
     return [document.getElementById('backup-status').textContent, (restored?.children || []).map(n => n.title),
-      restored?.children?.[0]?.children?.map(n => n.title) ?? []];
-  })()`), ['Restored 1 tasks, your notes and your settings. Added 1 bookmark into “Restored backup”; skipped 1 already saved link.',
-    ['Restored tree'], ['Restored one']]);
+      restored?.children?.[0]?.children?.map(n => n.title) ?? [], one && (await chrome.storage.local.get('icon:' + one.id))['icon:' + one.id]];
+  })()`), ['Restored 1 tasks, your notes, your settings and 1 icon. Added 1 bookmark into “Restored backup”; skipped 1 already saved link.',
+    ['Restored tree'], ['Restored one'], '🚀']);
   check('A non-backup file is refused', (await restore('not json')).status, "That file isn't an Awesome bookmarks backup.");
   check('A hostile backup is cleaned', await restore(JSON.stringify({ app: 'awesome-bookmarks', version: 1,
     settings: JSON.parse('{"__proto__":{"x":1},"cols":99,"wallpaper":"<img src=x>"}'),

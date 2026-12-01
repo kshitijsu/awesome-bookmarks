@@ -12,7 +12,7 @@ Awesome bookmarks replaces Chrome's new tab page with your bookmarks laid out as
 | Settings and tasks | To remember your layout, wallpaper choice, widgets and to-do list | `chrome.storage.sync`: your Chrome profile, synced by Google to your other computers if Chrome sync is on |
 | Your own wallpaper image | To show it behind the grid | `chrome.storage.local` on this computer, plus your Google Drive if you turn on Drive sync |
 | Pictures or emoji you choose for bookmarks | To show them as those bookmarks' icons | `chrome.storage.local` on this computer, plus your Google Drive if you turn on Drive sync |
-| Google Drive *(optional)* | Only if you click Connect under Backup, to sync your icons and wallpaper image | One file in Drive's hidden app folder (`drive.appdata` scope): the extension can't see anything else in your Drive. It holds your chosen icons, by bookmark address, and your wallpaper image. Remove it from your Google Account's third-party access page. |
+| Google Drive *(optional)* | Only if you click Connect under Backup, to sync your icons and wallpaper image | One file in Drive's hidden app folder (`drive.appdata` scope): the extension can't see anything else in your Drive. It holds your chosen icons, by bookmark address and name, and your wallpaper image. Remove it from your Google Account's third-party access page. |
 | Browsing history *(optional)* | Only when you open "Add from history", to let you pick pages to bookmark | Read on this computer. Never stored or sent. |
 | Most-visited sites *(optional)* | Only if you switch on "Frequent sites" | Read on this computer. Never stored or sent. |
 | Google Calendar *(optional)* | Only if you click Connect, to show your next meeting today | Read-only access. Events are requested from Google and shown on the page, never stored. Chrome keeps the sign-in token; Disconnect revokes it at Google unless Drive sync is still connected. |
@@ -34,4 +34,4 @@ Awesome bookmarks replaces Chrome's new tab page with your bookmarks laid out as
 
 ## Contact
 
-Questions: open an issue on the project's GitHub page.
+Questions or problems: open an issue at https://github.com/kshitijsu/awesome-bookmarks/issues.

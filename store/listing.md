@@ -55,4 +55,4 @@ No. All code ships in the package.
 Checked: none of the data types is collected or sent to the developer. The extension complies with the Chrome Web Store Developer Program Policies.
 
 ## Privacy policy URL
-Host `PRIVACY.md` (for example on the project's GitHub page) and paste its link here.
+https://github.com/kshitijsu/awesome-bookmarks/blob/main/PRIVACY.md

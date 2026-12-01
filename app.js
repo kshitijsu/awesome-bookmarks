@@ -160,9 +160,7 @@ let icons = new Map();
 
 // icon: a data URL or emoji to use, or null to go back to the default.
 async function setIcon(id, icon) {
-  const next = await readIcons();
-  if (icon) next.set(id, icon); else next.delete(id);
-  await chrome.storage.local.set({ icons: Object.fromEntries(next) });
+  await setStoredIcon(id, icon);
   syncDrive(true);
 }
 
@@ -320,15 +318,25 @@ class Pager {
     return cols * rows;
   }
 
+  // Only the current page and its neighbours get tiles: a few thousand bookmarks would otherwise
+  // build a few thousand elements on every new tab and every bookmark change.
+  fill() {
+    for (let i = this.page - 1; i <= this.page + 1; i++) {
+      const page = this.track.children[i];
+      if (page && !page.childElementCount) {
+        page.append(...this.items.slice(i * this.size, (i + 1) * this.size).map(n => this.tileFor(n)));
+      }
+    }
+  }
+
   // slide: move tiles from their old spots to their new ones (FLIP), used while dragging
   layout(slide = false) {
-    const before = slide && new Map(this.items.map(n => [n.id, this.tileFor(n).getBoundingClientRect()]));
+    const before = slide && new Map([...this.tiles].map(([id, el]) => [id, el.getBoundingClientRect()]));
     this.size = this.pageSize();
     const pages = [];
     for (let i = 0; i < this.items.length; i += this.size) {
       const p = document.createElement('div');
       p.className = 'page';
-      p.append(...this.items.slice(i, i + this.size).map(n => this.tileFor(n)));
       pages.push(p);
     }
     this.track.replaceChildren(...pages);
@@ -336,10 +344,10 @@ class Pager {
     this.go(this.page);
 
     if (!before) return;
-    for (const n of this.items) {
-      const el = this.tileFor(n), a = before.get(n.id), b = el.getBoundingClientRect();
-      const dx = a && a.left - b.left, dy = a && a.top - b.top;
-      if (a && (dx || dy) && Math.abs(dx) < this.root.clientWidth) {
+    for (const [id, a] of before) {
+      const el = this.tiles.get(id), b = el?.isConnected && el.getBoundingClientRect();
+      const dx = b && a.left - b.left, dy = b && a.top - b.top;
+      if (b && (dx || dy) && Math.abs(dx) < this.root.clientWidth) {
         animate(el, [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: 220, easing: 'ease-out' });
       }
     }
@@ -355,6 +363,7 @@ class Pager {
   go(i) {
     const last = this.track.children.length - 1, prev = this.page;
     this.page = clamp(i, 0, Math.max(0, last));
+    this.fill();
     this.track.style.transition = '';
     this.track.style.transform = `translateX(${-this.page * 100}%)`;
     [...this.dots.children].forEach((d, j) => d.setAttribute('aria-current', j === this.page));
@@ -438,7 +447,19 @@ const dockPager = new DockPager(dockEl, dockDots, {
 });
 
 async function dockFolder() {
-  return dock ||= await chrome.bookmarks.create({ parentId: other.id, title: DOCK_TITLE });
+  if (dock) return dock;
+  const docks = async () => (await chrome.bookmarks.getChildren(other.id)).filter(f => !f.url && f.title === DOCK_TITLE);
+  if (!(await docks()).length) await chrome.bookmarks.create({ parentId: other.id, title: DOCK_TITLE });
+  // Two tabs can create one at the same moment: keep the first and fold any duplicate into it.
+  const all = await docks();
+  if (!all.length) throw new Error('The Dock folder disappeared');
+  dock = all[0];
+  chrome.storage.local.set({ dockId: dock.id }).catch(console.error);
+  for (const extra of all.slice(1)) {
+    for (const child of await chrome.bookmarks.getChildren(extra.id)) await chrome.bookmarks.move(child.id, { parentId: dock.id });
+    await chrome.bookmarks.remove(extra.id).catch(() => {});
+  }
+  return dock;
 }
 
 // Magnification: icons near the pointer swell, like the macOS Dock. Distances are measured from where
@@ -494,13 +515,15 @@ function focusTile(p, key) {
 }
 
 // Search keeps the caret in the box, so its "selection" is a highlight, not focus.
-let highlighted = -1;
+let highlighted = -1, highlightedTile = null;
 function highlight(i) {
-  main.tiles.get(main.items[highlighted]?.id)?.classList.remove('selected');
+  highlightedTile?.classList.remove('selected');
   highlighted = main.items.length ? clamp(i, 0, main.items.length - 1) : -1;
+  highlightedTile = null;
   if (highlighted < 0) return;
-  main.tiles.get(main.items[highlighted].id).classList.add('selected');
-  main.go(Math.floor(highlighted / main.size));
+  main.go(Math.floor(highlighted / main.size)); // build that page before marking its tile
+  highlightedTile = main.tileFor(main.items[highlighted]);
+  highlightedTile.classList.add('selected');
 }
 
 // ---- Folders ----
@@ -591,8 +614,9 @@ function folderName(a, b) {
   return s && s === site(b.url) ? s[0].toUpperCase() + s.slice(1) : 'New Folder';
 }
 
-// Launchpad drops a folder once its last item leaves. Chrome's root folders always stay.
-// Returns true when it removed the folder.
+// Deleting the last item in a folder deletes the folder too, so Undo can bring back the spot.
+// Moves never call this: quietly removing a folder the user made is not worth the tidiness.
+// Chrome's root folders always stay. Returns true when it removed the folder.
 async function removeIfEmpty(id) {
   const f = nodes.get(id);
   if (!f || f.url || id === rootId || f.parentId === rootId) return false;
@@ -612,7 +636,7 @@ const copyOf = n => ({ title: n.title, url: n.url, icon: icons.get(n.id), childr
 
 async function recreate(c, parentId, index) {
   const made = await chrome.bookmarks.create({ parentId, index, title: c.title, url: c.url });
-  if (c.icon) await setIcon(made.id, c.icon); // the new copy has a new id: its picture goes with it
+  if (c.icon) await setStoredIcon(made.id, c.icon); // the new copy has a new id: its picture goes with it
   for (const child of c.children || []) await recreate(child, made.id);
 }
 
@@ -628,6 +652,7 @@ async function removeNode(node) {
     // Things may have moved meanwhile: back to its old spot, or the end if that's gone.
     const index = Math.min(node.index, (await chrome.bookmarks.getChildren(parentId)).length);
     await recreate(copy, parentId, index);
+    syncDrive(true); // one upload for the whole restored subtree, not one per icon
   });
 }
 const removeOrReload = node => removeNode(node).catch(err => { console.error(err); load(); });
@@ -848,7 +873,9 @@ document.getElementById('editor-form').addEventListener('submit', async e => {
     editor.close();
   } catch (err) {
     console.error(err);
-    editorError.textContent = "Couldn't save that. Please try again.";
+    editorError.textContent = err instanceof RangeError && err.message === 'too many icons'
+      ? `You can keep up to ${MAX_ICONS} custom icons. Remove one to add another.`
+      : "Couldn't save that. Please try again.";
     editorError.hidden = false;
   }
 });
@@ -856,7 +883,14 @@ document.getElementById('editor-cancel').onclick = () => editor.close();
 
 const addBookmark = parent => openEditor('Add Bookmark', {}, true, async ({ title, url, icon }) => {
   const made = await chrome.bookmarks.create({ parentId: parent.id, title: title || hostname(url), url });
-  if (icon) await setIcon(made.id, icon);
+  if (!icon) return;
+  try {
+    await setIcon(made.id, icon);
+  } catch (err) {
+    // Don't leave a bookmark behind when its icon couldn't be saved: try again cleanly.
+    await chrome.bookmarks.remove(made.id).catch(() => {});
+    throw err;
+  }
 });
 const editBookmark = node => openEditor('Edit Bookmark', node, true, async ({ title, url, icon }) => {
   if (icon !== undefined) await setIcon(node.id, icon);
@@ -945,9 +979,7 @@ function moveTargets(node) {
 }
 
 async function toDock(node) {
-  const oldParent = node.parentId;
   await chrome.bookmarks.move(node.id, { parentId: (await dockFolder()).id });
-  await removeIfEmpty(oldParent);
 }
 
 function setJiggle(on) {
@@ -1102,27 +1134,23 @@ async function endDrag(d, commit) {
 
   try {
     if (!commit) return;
-    const oldParent = node.parentId;
     if (merge?.url) {
       // Bookmark onto bookmark: new folder in the target's spot, holding both.
       const f = await chrome.bookmarks.create({ parentId: merge.parentId, index: merge.index, title: folderName(node, merge) });
       await chrome.bookmarks.move(merge.id, { parentId: f.id });
       await chrome.bookmarks.move(node.id, { parentId: f.id });
-      await removeIfEmpty(oldParent);
       await load();
       openFolder(nodes.get(f.id), main.tiles.get(f.id));
       drawerTitle.focus();
       drawerTitle.select(); // Launchpad lets you type the new folder's name right away
     } else if (merge) {
       await chrome.bookmarks.move(node.id, { parentId: merge.id });
-      await removeIfEmpty(oldParent);
     } else if (moved) {
       // "Insert before the next item" maps cleanly onto Chrome's move index.
       const parent = p.parent || await dockFolder(); // first thing dropped into the Dock makes its folder
       const next = p.items[p.items.indexOf(node) + 1];
       const index = next?.parentId === parent.id ? next.index : parent.children?.length ?? 0;
       await chrome.bookmarks.move(node.id, { parentId: parent.id, index });
-      await removeIfEmpty(oldParent);
     }
   } catch (err) {
     console.error(err);
@@ -1333,7 +1361,8 @@ function render() {
   listEl.hidden = !listView;
   if (listView) renderList();
   main.set(items, bar, !q); // search results mix folders, so they can't be reordered
-  document.querySelector('.app.selected')?.classList.remove('selected'); // tiles are reused across searches
+  highlightedTile?.classList.remove('selected'); // tiles are reused across searches, and may be off the page
+  highlightedTile = null;
   highlighted = -1;
   if (q) highlight(0); // Enter opens the highlighted result
 }
@@ -1345,18 +1374,22 @@ async function load() {
   nodes = new Map();
   (function walk(n) { nodes.set(n.id, n); n.children?.forEach(walk); })(root);
   icons = await readIcons();
+  if (legacyIcons) migrateIcons().catch(console.error); // one-time: old versions kept one shared map
   if (!brands.size) await loadBrands(); // once per tab
-  const stored = (await chrome.storage.local.get('collapsed')).collapsed;
+  const { collapsed: stored, dockId } = await chrome.storage.local.get(['collapsed', 'dockId']);
   collapsed = new Set(Array.isArray(stored) ? stored.filter(k => typeof k === 'string' && k.length <= 300).slice(0, 500) : []);
   // Pictures of deleted bookmarks are dropped (Undo keeps its own copy). Ids are never reused.
-  if ([...icons.keys()].some(id => !nodes.has(id))) {
-    for (const id of icons.keys()) if (!nodes.has(id)) icons.delete(id);
-    chrome.storage.local.set({ icons: Object.fromEntries(icons) }).catch(console.error);
+  const orphans = [...icons.keys()].filter(id => !nodes.has(id));
+  if (orphans.length) {
+    for (const id of orphans) icons.delete(id);
+    removeIcons(orphans).catch(console.error);
   }
   const others = root.children.slice(1); // Other bookmarks, Mobile bookmarks
   bar = root.children[0];
   other = root.children[1];
-  dock = other.children?.find(n => !n.url && n.title === DOCK_TITLE) || null;
+  // The Dock keeps its id: renaming or moving that folder in Chrome's own manager must not lose it.
+  dock = other.children?.find(n => n.id === dockId) || other.children?.find(n => !n.url && n.title === DOCK_TITLE) || null;
+  if (dock && dock.id !== dockId) chrome.storage.local.set({ dockId: dock.id }).catch(console.error);
   topItems = [...visible(bar.children), ...visible(others).filter(f => !settings.hiddenFolders.includes(f.id))];
 
   main.tiles = new Map(); // bookmarks changed: rebuild tiles from the fresh data
@@ -1490,12 +1523,19 @@ async function applySettings() {
 }
 chrome.storage.onChanged.addListener(async (changes, area) => {
   const wallpaperChanged = 'wallpaperImage' in changes || 'daily' in changes;
-  if (area === 'local' && 'icons' in changes && !wallpaperChanged) return scheduleLoad(); // a picture changed here or in another tab
+  const iconsChanged = 'icons' in changes || Object.keys(changes).some(isIconKey);
+  if (area === 'local' && iconsChanged) {
+    // An older tab (or version) still writes the shared map: move it to per-bookmark keys.
+    if ('icons' in changes) await migrateIcons().catch(console.error);
+    if (!wallpaperChanged) return scheduleLoad(); // a picture changed here or in another tab
+  }
   if (!settingsChanged(changes, area) && !wallpaperChanged) return; // e.g. tasks: nothing on the grid changed
   await applySettings();
   load();
 });
 
 // If settings can't be read, carry on with the defaults rather than leave the page blank.
-applySettings().catch(console.error).then(load).finally(() => document.body.classList.add('ready'));
+applySettings().catch(console.error)
+  .then(load) // load() migrates an old shared icon map, so startup reads the store only once
+  .finally(() => document.body.classList.add('ready'));
 syncDrive(); // pick up icons or a wallpaper changed on another computer

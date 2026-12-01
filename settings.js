@@ -93,9 +93,12 @@ async function revokeToken(token) {
 }
 
 // ---- Custom icons ----
-// A picture or emoji the user chose for a bookmark, in chrome.storage.local under "icons" ({ bookmark id: data URL or emoji }).
-// Too big for Chrome Sync: Google Drive sync (drive-sync.js) carries them to other computers, by URL.
-const MAX_ICONS = 500, MAX_ICON_URL = 200_000;
+// A picture or emoji the user chose for a bookmark, in chrome.storage.local under its own
+// "icon:<bookmark id>" key. One key per bookmark matters: rewriting a single shared map would
+// silently lose an icon another tab saved at the same moment.
+// Too big for Chrome Sync: Google Drive sync (drive-sync.js) carries them to other computers, by link and title.
+// Around 1,000 pictures at 128px fit in chrome.storage.local's 10 MB; Drive and backups use the same ceiling.
+const MAX_ICONS = 1000, MAX_ICON_URL = 200_000;
 // Only a WebP this page encoded itself is ever used; anything else in storage is dropped.
 const ICON_RE = /^data:image\/webp;base64,[A-Za-z0-9+/]+=*$/;
 // The first character someone typed, if it's an emoji (flags, skin tones and joined emoji count as one).
@@ -112,7 +115,84 @@ const validIcon = v => typeof v === 'string' && (KINDS.includes(v) || isPicture(
 const cleanIcons = stored => new Map(Object.entries(stored && typeof stored === 'object' ? stored : {})
   .filter(([id, v]) => /^\d{1,20}$/.test(id) && validIcon(v))
   .slice(0, MAX_ICONS));
-const readIcons = async () => cleanIcons((await chrome.storage.local.get('icons')).icons);
+
+const ICON_KEY = 'icon:';
+const isIconKey = k => k.startsWith(ICON_KEY);
+const iconId = k => k.slice(ICON_KEY.length);
+const iconKey = id => ICON_KEY + id;
+
+// Drive and backups match icons by link, not by id (ids differ between computers); the title keeps
+// two bookmarks of the same page apart. The title's own tabs and line breaks would blur that split.
+const iconLinkKey = n => `${n.url}\t${String(n.title ?? '').replace(/[\t\n\r]/g, ' ')}`;
+const MAX_LINK_KEY = 2048 + 300; // longest usable link key: the URL, the tab, the title
+
+// The old shared "icons" map is still read (and migrated on load), so an upgrade never loses
+// pictures; a per-bookmark key always wins.
+// Only the icon keys are fetched: asking for every local key would drag the wallpaper image along.
+const iconKeys = async () => {
+  const local = chrome.storage.local;
+  return typeof local.getKeys === 'function'
+    ? (await local.getKeys()).filter(isIconKey)
+    : Object.keys(await local.get(null)).filter(isIconKey);
+};
+let legacyIcons = false; // the read below saw an old shared map that still needs migrating
+async function readIcons() {
+  const local = chrome.storage.local;
+  let all;
+  if (typeof local.getKeys === 'function') {
+    const keys = (await local.getKeys()).filter(isIconKey);
+    const [stored, legacy] = await Promise.all([keys.length ? local.get(keys) : {}, local.get('icons')]);
+    all = { ...stored, ...legacy };
+  } else {
+    all = await local.get(null);
+  }
+  legacyIcons = all.icons !== undefined;
+  const out = new Map();
+  for (const [k, v] of Object.entries(all)) {
+    if (!isIconKey(k) || !validIcon(v)) continue;
+    const id = iconId(k);
+    if (/^\d{1,20}$/.test(id)) out.set(id, v);
+  }
+  for (const [id, v] of cleanIcons(all.icons)) if (!out.has(id)) out.set(id, v);
+  return new Map([...out].slice(0, MAX_ICONS));
+}
+
+// Save or clear one bookmark's icon. Only that bookmark's key is touched.
+async function setStoredIcon(id, icon) {
+  if (!/^\d{1,20}$/.test(String(id))) return Promise.reject(new Error('Bad bookmark id'));
+  if (icon && !validIcon(icon)) return Promise.reject(new Error('Bad icon'));
+  const key = iconKey(id);
+  // A new icon at the ceiling is refused with a message, not written and then dropped on the next read.
+  if (icon && !(await chrome.storage.local.get(key))[key] && (await iconKeys()).length >= MAX_ICONS)
+    return Promise.reject(new RangeError('too many icons'));
+  return icon ? chrome.storage.local.set({ [key]: icon }) : chrome.storage.local.remove(key);
+}
+const removeIcons = ids => ids.length ? chrome.storage.local.remove(ids.map(iconKey)) : Promise.resolve();
+
+// Replace every icon at once (Drive sync: that computer has no unsaved changes, so Drive decides).
+async function replaceIcons(next) {
+  const have = new Set(await iconKeys());
+  const set = {};
+  for (const [id, v] of [...next].slice(0, MAX_ICONS)) {
+    set[iconKey(id)] = v;
+    have.delete(iconKey(id));
+  }
+  if (Object.keys(set).length) await chrome.storage.local.set(set);
+  await chrome.storage.local.remove([...have, 'icons']);
+}
+
+// Older versions kept every icon in one "icons" map. Move each to its own key once; a picture
+// already saved under its own key (by a newer tab) is never overwritten. Checking the legacy key
+// first keeps this cheap on every new tab after the migration.
+async function migrateIcons() {
+  const { icons } = await chrome.storage.local.get('icons');
+  if (icons === undefined) return;
+  const have = new Set(await iconKeys());
+  const add = {};
+  for (const [id, v] of cleanIcons(icons)) if (!have.has(iconKey(id))) add[iconKey(id)] = v;
+  if (Object.keys(add).length) await chrome.storage.local.set(add);
+  await chrome.storage.local.remove('icons');
+}
 
 const getSettings = async () => sanitize(await chrome.storage.sync.get(DEFAULTS));
 // Sync also holds tasks; only a change to a setting means settings changed.

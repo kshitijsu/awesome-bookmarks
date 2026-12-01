@@ -1,11 +1,10 @@
 // Custom icons and your own wallpaper image are too big for Chrome Sync, so they sync through
 // Google Drive's hidden app folder instead. The drive.appdata scope lets this extension see only
 // its own file there, never the rest of your Drive. Chrome keeps the sign-in token; it's never stored here.
-// Bookmark ids differ between computers, so icons are saved by bookmark URL.
+// Bookmark ids differ between computers, so icons are matched by link and title.
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 const DRIVE_NAME = 'awesome-bookmarks.json';
 const MAX_DRIVE_FILE = 5 * 1024 * 1024; // Drive's limit for a one-request upload
-const MAX_URL = 2048;
 const DRIVE_CHECK = 5 * 60_000; // new tabs look for changes from other computers at most this often
 const DRIVE_ID_RE = /^[\w-]{1,200}$/;
 
@@ -50,36 +49,44 @@ async function readDriveFile(id) {
   const data = JSON.parse(text);
   const icons = data?.icons && typeof data.icons === 'object' ? data.icons : {};
   return {
-    icons: new Map(Object.entries(icons).filter(([url, v]) => url.length <= MAX_URL && validIcon(v)).slice(0, MAX_ICONS)),
+    icons: new Map(Object.entries(icons).filter(([key, v]) => key.length <= MAX_LINK_KEY && validIcon(v)).slice(0, MAX_ICONS)),
     wallpaper: typeof data?.wallpaper === 'string' && IMAGE_RE.test(data.wallpaper) ? data.wallpaper : null,
   };
 }
 
-// Bookmark id → URL for every bookmark on this computer.
-async function bookmarkUrls() {
-  const urls = new Map();
-  (function walk(n) { if (n.url) urls.set(n.id, n.url); n.children?.forEach(walk); })((await chrome.bookmarks.getTree())[0]);
-  return urls;
+// Bookmark id → its icon's link key for every bookmark on this computer.
+async function bookmarkKeys() {
+  const keys = new Map();
+  (function walk(n) { if (n.url) keys.set(n.id, iconLinkKey(n)); n.children?.forEach(walk); })((await chrome.bookmarks.getTree())[0]);
+  return keys;
 }
 
 // keepLocal: this computer has changes of its own, so Drive only fills the gaps.
 // ponytail: whole-entry last-writer-wins; an icon removed elsewhere while this computer had unsent changes comes back.
-async function applyDrive(remote, urls, keepLocal) {
-  const next = keepLocal ? await readIcons() : new Map();
-  for (const [id, url] of urls) if (remote.icons.has(url) && !next.has(id)) next.set(id, remote.icons.get(url));
-  await chrome.storage.local.set({ icons: Object.fromEntries([...next].slice(0, MAX_ICONS)) });
-  const local = await getWallpaperImage();
-  if (keepLocal && local) return;
+async function applyDrive(remote, keys, keepLocal) {
+  const local = await readIcons();
+  const next = keepLocal ? new Map(local) : new Map();
+  for (const [id, key] of keys) if (!next.has(id) && remote.icons.has(key)) next.set(id, remote.icons.get(key));
+  if (keepLocal) {
+    // This computer has changes of its own: only fill gaps, never rewrite what it has.
+    const add = {};
+    for (const [id, v] of next) if (!local.has(id)) add[iconKey(id)] = v;
+    if (Object.keys(add).length) await chrome.storage.local.set(add);
+  } else {
+    await replaceIcons(next); // no unsaved changes here: Drive's copy is the truth
+  }
+  const localWallpaper = await getWallpaperImage();
+  if (keepLocal && localWallpaper) return;
   if (remote.wallpaper) await chrome.storage.local.set({ wallpaperImage: remote.wallpaper });
-  else if (local) await chrome.storage.local.remove('wallpaperImage');
+  else if (localWallpaper) await chrome.storage.local.remove('wallpaperImage');
 }
 
-async function pushDrive(file, remote, urls) {
+async function pushDrive(file, remote, keys) {
   const makeBody = async r => {
     // Icons of bookmarks this computer doesn't have (yet) are kept; this computer decides the rest.
     const out = new Map(r?.icons);
-    for (const url of urls.values()) out.delete(url);
-    for (const [id, v] of await readIcons()) if (urls.has(id)) out.set(urls.get(id), v);
+    for (const key of keys.values()) out.delete(key);
+    for (const [id, v] of await readIcons()) if (keys.has(id)) out.set(keys.get(id), v);
     const body = JSON.stringify({ icons: Object.fromEntries([...out].slice(-MAX_ICONS)), wallpaper: await getWallpaperImage() });
     if (body.length > MAX_DRIVE_FILE) throw new RangeError('too big');
     return body;
@@ -115,10 +122,10 @@ const syncDrive = (push = false) => (driveRun = driveRun.then(async () => {
   try {
     const file = await findDriveFile();
     const changed = !!file && file.modifiedTime !== state.syncedAt;
-    const urls = await bookmarkUrls();
+    const keys = await bookmarkKeys();
     const remote = file && (changed || send) ? await readDriveFile(file.id) : null;
-    if (changed) await applyDrive(remote, urls, send);
-    const syncedAt = send || !file ? await pushDrive(file, remote, urls) : file.modifiedTime;
+    if (changed) await applyDrive(remote, keys, send);
+    const syncedAt = send || !file ? await pushDrive(file, remote, keys) : file.modifiedTime;
     await setDrive({ syncedAt, checkedAt: Date.now(), dirty: false, error: '' });
   } catch (err) {
     console.warn('Drive sync:', err.message);

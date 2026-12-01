@@ -468,10 +468,45 @@ body.tasks-open .widget { max-width: max(160px, min(300px, calc(50vw - 366px)));
 .tasks-add { width: 100%; height: 36px; margin: 0; }
 .tasks-add:focus-within { width: 100%; }
 .tasks-list { flex: 1; min-height: 0; margin: 0; padding: 0; overflow-y: auto; list-style: none; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .25) transparent; }
-.focus { display: flex; flex: none; align-items: center; gap: 8px; height: 36px; padding: 0 4px 0 14px; border-radius: 18px; pointer-events: auto; }
+.focus { position: relative; display: flex; flex: none; align-items: center; gap: 8px; height: 36px; padding: 0 4px 0 14px; border-radius: 18px; pointer-events: auto; }
 .focus-time { font-size: 15px; font-weight: 600; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
 .focus-label { max-width: 150px; overflow: hidden; color: var(--text-2); font-size: 12px; white-space: nowrap; text-overflow: ellipsis; }
 .focus .glass-button { flex: none; padding: 5px 12px; font-size: 12.5px; }
+/* A finished session pops the pill, pulses the digits and sends out a ring: green after a
+   focus block (rest is due), blue after a break (back to focus). Removed after the animation. */
+.focus.finished { animation: focus-done .9s var(--ease-spring); }
+.focus.finished.finished-focus { --done-colour: rgba(52, 199, 89, .9); }
+.focus.finished.finished-break { --done-colour: rgba(10, 132, 255, .9); }
+.focus.finished .focus-time { animation: focus-done-time .9s var(--ease-spring); }
+.focus.finished .focus-label { animation: focus-done-label .9s var(--ease); }
+.focus.finished::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border: 2px solid var(--done-colour, rgba(255, 255, 255, .8));
+  border-radius: inherit;
+  pointer-events: none;
+  animation: focus-done-ring .9s var(--ease) forwards;
+}
+@keyframes focus-done {
+  0% { transform: scale(1); }
+  20% { transform: scale(1.07); }
+  45% { transform: scale(.98); }
+  70% { transform: scale(1.02); }
+  100% { transform: scale(1); }
+}
+@keyframes focus-done-time {
+  0%, 100% { color: inherit; transform: scale(1); }
+  25% { color: var(--done-colour, #fff); transform: scale(1.18); }
+}
+@keyframes focus-done-label {
+  from { opacity: 0; translate: 0 4px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes focus-done-ring {
+  from { opacity: .9; transform: scale(1); }
+  to { opacity: 0; transform: scale(1.18); }
+}
 @media (max-width: 1240px) { .focus-label { display: none; } }
 .notes-label { margin: 4px 0 -6px 4px; color: var(--text-2); font-size: 13px; font-weight: 600; }
 .notes { flex: none; height: 120px; padding: 10px 12px; border: 0; border-radius: var(--radius-s); color: var(--text); font: inherit; font-size: 13.5px; line-height: 1.45; resize: vertical; outline: none; }
@@ -753,6 +788,8 @@ body.tasks-open .widget { max-width: max(160px, min(300px, calc(50vw - 366px)));
 @media (prefers-reduced-motion: reduce) {
   .track, .icon, .search, .dots button, .delete { transition: none; }
   body.ready :is(.greeting, .search, #pager, #dots, #widgets, #dock), body.jiggle .app .icon, .menu:popover-open, .toast:popover-open, #editor[open], #importer[open], #drawer::backdrop { animation: none; }
+  .focus.finished, .focus.finished::after, .focus.finished .focus-time, .focus.finished .focus-label { animation: none; }
+  .focus.finished { box-shadow: 0 0 0 2px var(--done-colour, rgba(255, 255, 255, .8)); } /* a still highlight instead */
   .dock { transition: none; }
   .app { transition: none; } /* hover still enlarges, just without the spring */
 }

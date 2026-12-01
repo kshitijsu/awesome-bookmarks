@@ -65,7 +65,7 @@ function taskRow(t) {
     t.done = box.checked;
     li.classList.toggle('done', t.done);
     countTasks();
-    store(saveTasks([t]));
+    store(saveTaskIfPresent(t));
   };
   // The text is an input: click to edit, Enter or click away to save, Esc to undo, empty to delete.
   text.className = 'task-text';
@@ -77,7 +77,7 @@ function taskRow(t) {
     const v = text.value.trim();
     if (!v) return removeTask(t);
     t.text = v;
-    store(saveTasks([t]));
+    store(saveTaskIfPresent(t));
   };
   text.onkeydown = e => {
     if (e.key === 'Enter') text.blur();
@@ -94,6 +94,19 @@ function removeTask(t) {
   tasks = tasks.filter(x => x !== t);
   renderTasks();
   store(removeTasks([t]));
+}
+
+// Another tab may have deleted this task since it was drawn. Check the key before writing, so a
+// stale edit (especially the change event when the field loses focus) can't bring it back.
+async function saveTaskIfPresent(t) {
+  const key = TASK_KEY + t.id;
+  const stored = await chrome.storage.sync.get(key);
+  if (!Object.hasOwn(stored, key)) {
+    tasks = tasks.filter(x => x.id !== t.id);
+    renderTasks();
+    return;
+  }
+  await saveTasks([t]);
 }
 
 document.getElementById('tasks-form').addEventListener('submit', e => {
@@ -130,8 +143,9 @@ const focusLabel = document.getElementById('focus-label');
 const focusStart = document.getElementById('focus-start');
 const focusBreak = document.getElementById('focus-break');
 const focusStop = document.getElementById('focus-stop');
+const focusEl = document.querySelector('.focus');
 const pageTitle = document.title;
-let focusRun = null, focusTick = null, focusDone = '';
+let focusRun = null, focusTick = null, focusDone = '', focusFlashTimer = null;
 const mmss = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
 
 async function readFocus() {
@@ -159,8 +173,18 @@ function finishFocus() {
   const { kind, endsAt } = focusRun;
   focusDone = kind === 'focus' ? 'Done: time for a break' : 'Break over';
   setFocus(null);
+  flashFocusDone(kind);
   if (document.visibilityState === 'visible' && Date.now() - endsAt < 60_000) chime(); // not for one that ended long ago
   store(chrome.storage.local.remove('focus'));
+}
+// A finished session pops the pill and sends out a ring (style.css). Restart it if one finishes
+// while the last animation is still running, and take the class off so it can play again later.
+function flashFocusDone(kind) {
+  clearTimeout(focusFlashTimer);
+  focusEl.classList.remove('finished', 'finished-focus', 'finished-break');
+  void focusEl.offsetWidth; // flush the class removal, so the animation starts over
+  focusEl.classList.add('finished', `finished-${kind}`);
+  focusFlashTimer = setTimeout(() => focusEl.classList.remove('finished', 'finished-focus', 'finished-break'), 1100);
 }
 // Two soft notes, made on the spot: no sound file to load.
 function chime() {
